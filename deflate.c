@@ -351,7 +351,7 @@ local void fill_window(deflate_state *s) {
          * but this is not important since only literal bytes will be emitted.
          */
 
-    } while (s->lookahead < MIN_LOOKAHEAD && s->strm->avail_in != 0);
+    } while (s->lookahead < static_cast<uInt>(MIN_LOOKAHEAD) && s->strm->avail_in != 0);
 
     /* If the WIN_INIT bytes after the end of the current data have never been
      * written, then zero those bytes in order to avoid memory check reports of
@@ -408,7 +408,7 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
     static const char my_version[] = ZLIB_VERSION;
 
     if (version == Z_NULL || version[0] != my_version[0] ||
-        stream_size != sizeof(z_stream)) {
+        stream_size < 0 || static_cast<size_t>(stream_size) != sizeof(z_stream)) {
         return Z_VERSION_ERROR;
     }
     if (strm == Z_NULL) return Z_STREAM_ERROR;
@@ -942,7 +942,7 @@ z_size_t ZEXPORT deflateBound_z(z_streamp strm, z_size_t sourceLen) {
     }
 
     /* if not default parameters, return one of the conservative bounds */
-    if (s->w_bits != 15 || s->hash_bits != 8 + 7) {
+    if (s->w_bits != 15u || s->hash_bits != 8u + 7u) {
         bound = s->w_bits <= s->hash_bits && s->level ? fixedlen :
                                                         storelen;
         return bound + wraplen < bound ? (z_size_t)-1 : bound + wraplen;
@@ -1892,9 +1892,9 @@ local block_state deflate_fast(deflate_state *s, int flush) {
          * for the next match, plus MIN_MATCH bytes to insert the
          * string following the next match.
          */
-        if (s->lookahead < MIN_LOOKAHEAD) {
+        if (s->lookahead < static_cast<uInt>(MIN_LOOKAHEAD)) {
             fill_window(s);
-            if (s->lookahead < MIN_LOOKAHEAD && flush == Z_NO_FLUSH) {
+            if (s->lookahead < static_cast<uInt>(MIN_LOOKAHEAD) && flush == Z_NO_FLUSH) {
                 return need_more;
             }
             if (s->lookahead == 0) break; /* flush the current block */
@@ -1965,7 +1965,8 @@ local block_state deflate_fast(deflate_state *s, int flush) {
         }
         if (bflush) FLUSH_BLOCK(s, 0);
     }
-    s->insert = s->strstart < MIN_MATCH-1 ? s->strstart : MIN_MATCH-1;
+    s->insert = s->strstart < static_cast<uInt>(MIN_MATCH - 1) ? s->strstart
+                                                               : static_cast<uInt>(MIN_MATCH - 1);
     if (flush == Z_FINISH) {
         FLUSH_BLOCK(s, 1);
         return finish_done;
@@ -1992,9 +1993,9 @@ local block_state deflate_slow(deflate_state *s, int flush) {
          * for the next match, plus MIN_MATCH bytes to insert the
          * string following the next match.
          */
-        if (s->lookahead < MIN_LOOKAHEAD) {
+        if (s->lookahead < static_cast<uInt>(MIN_LOOKAHEAD)) {
             fill_window(s);
-            if (s->lookahead < MIN_LOOKAHEAD && flush == Z_NO_FLUSH) {
+            if (s->lookahead < static_cast<uInt>(MIN_LOOKAHEAD) && flush == Z_NO_FLUSH) {
                 return need_more;
             }
             if (s->lookahead == 0) break; /* flush the current block */
@@ -2093,7 +2094,8 @@ local block_state deflate_slow(deflate_state *s, int flush) {
         _tr_tally_lit(s, s->window[s->strstart - 1], bflush);
         s->match_available = 0;
     }
-    s->insert = s->strstart < MIN_MATCH-1 ? s->strstart : MIN_MATCH-1;
+    s->insert = s->strstart < static_cast<uInt>(MIN_MATCH - 1) ? s->strstart
+                                                               : static_cast<uInt>(MIN_MATCH - 1);
     if (flush == Z_FINISH) {
         FLUSH_BLOCK(s, 1);
         return finish_done;

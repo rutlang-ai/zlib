@@ -163,7 +163,7 @@ local z_word_t byte_swap(z_word_t word) {
 local uLong multmodp(uLong a, uLong b) {
     uLong m, p;
 
-    m = (uLong)1 << 31;
+    m = 1UL << 31;
     p = 0;
     for (;;) {
         if (a & m) {
@@ -184,7 +184,7 @@ local uLong multmodp(uLong a, uLong b) {
 local uLong x2nmodp(z_off64_t n, unsigned k) {
     uLong p;
 
-    p = (uLong)1 << 31;             /* x^0 == 1 */
+    p = 1UL << 31;             /* x^0 == 1 */
     while (n) {
         if (n & 1)
             p = multmodp(x2n_table[k & 31], p);
@@ -483,7 +483,7 @@ const z_crc_t FAR * ZEXPORT get_crc_table(void) {
 #ifdef DYNAMIC_CRC_TABLE
     z_once(&made, make_crc_table);
 #endif /* DYNAMIC_CRC_TABLE */
-    return (const z_crc_t FAR *)crc_table;
+    return reinterpret_cast<const z_crc_t FAR *>(crc_table);
 }
 
 /* =========================================================================
@@ -962,7 +962,7 @@ uLong ZEXPORT crc32_combine_gen64(z_off64_t len2) {
 
 /* ========================================================================= */
 uLong ZEXPORT crc32_combine_gen(z_off_t len2) {
-    return crc32_combine_gen64((z_off64_t)len2);
+    return crc32_combine_gen64(static_cast<z_off64_t>(len2));
 }
 
 /* ========================================================================= */
@@ -979,5 +979,5 @@ uLong ZEXPORT crc32_combine64(uLong crc1, uLong crc2, z_off64_t len2) {
 
 /* ========================================================================= */
 uLong ZEXPORT crc32_combine(uLong crc1, uLong crc2, z_off_t len2) {
-    return crc32_combine64(crc1, crc2, (z_off64_t)len2);
+    return crc32_combine64(crc1, crc2, static_cast<z_off64_t>(len2));
 }

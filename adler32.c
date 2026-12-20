@@ -141,7 +141,7 @@ local uLong adler32_combine_(uLong adler1, uLong adler2, z_off64_t len2) {
 
     /* the derivation of this formula is left as an exercise for the reader */
     MOD63(len2);                /* assumes len2 >= 0 */
-    rem = (unsigned)len2;
+    rem = static_cast<unsigned>(len2);
     sum1 = adler1 & 0xffff;
     sum2 = rem * sum1;
     MOD(sum2);
@@ -149,7 +149,8 @@ local uLong adler32_combine_(uLong adler1, uLong adler2, z_off64_t len2) {
     sum2 += ((adler1 >> 16) & 0xffff) + ((adler2 >> 16) & 0xffff) + BASE - rem;
     if (sum1 >= BASE) sum1 -= BASE;
     if (sum1 >= BASE) sum1 -= BASE;
-    if (sum2 >= ((unsigned long)BASE << 1)) sum2 -= ((unsigned long)BASE << 1);
+    if (sum2 >= (static_cast<unsigned long>(BASE) << 1))
+        sum2 -= (static_cast<unsigned long>(BASE) << 1);
     if (sum2 >= BASE) sum2 -= BASE;
     return sum1 | (sum2 << 16);
 }

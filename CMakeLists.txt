@@ -47,7 +47,7 @@ if(ZLIB_SAFECPP)
         FetchContent_Declare(
             safecpp
             GIT_REPOSITORY https://github.com/rutlang-ai/safecpp.git
-            GIT_TAG 0fad30a05602d32d01e9afbd02687e982314c5e7
+            GIT_TAG be3746c77ef8bbf857ed1e51268f0dd2df93d622
             GIT_SHALLOW TRUE)
         set(SAFECPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
         set(SAFECPP_BUILD_CLANG_PLUGIN OFF CACHE BOOL "" FORCE)
