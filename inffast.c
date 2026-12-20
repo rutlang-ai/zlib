@@ -109,6 +109,12 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
     auto read_in = [&]() noexcept -> unsigned char {
         return in_span.data()[in_pos++];
     };
+    auto read_in2 = [&]() noexcept -> unsigned long {
+        uint16_t val = 0;
+        __builtin_memcpy(&val, in_span.data() + in_pos, 2);
+        in_pos += 2;
+        return static_cast<unsigned long>(val);
+    };
     auto write_out = [&](unsigned char byte) noexcept {
         out_span.data()[out_pos++] = byte;
     };
@@ -132,16 +138,18 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
             __builtin_memcpy(dst, src, count);
             return;
         }
-        unsigned rem = count;
-        while (rem > 2u) {
-            *dst++ = *src++;
-            *dst++ = *src++;
-            *dst++ = *src++;
-            rem -= 3u;
+        if (dist_val == 1u) {
+            __builtin_memset(dst, src[0], count);
+            return;
         }
-        if (rem) {
-            *dst++ = *src++;
-            if (rem > 1u) *dst++ = *src++;
+        // Exponential doubling copy within proven [dst, dst + count) range.
+        __builtin_memcpy(dst, src, dist_val);
+        size_t copied = dist_val;
+        const size_t total = static_cast<size_t>(count);
+        while (copied < total) {
+            const size_t step = (total - copied < copied) ? (total - copied) : copied;
+            __builtin_memcpy(dst + copied, dst, step);
+            copied += step;
         }
     };
 
@@ -149,10 +157,8 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
        input data or output space */
     do {
         if (bits < 15u) {
-            hold += static_cast<unsigned long>(read_in()) << bits;
-            bits += 8u;
-            hold += static_cast<unsigned long>(read_in()) << bits;
-            bits += 8u;
+            hold += read_in2() << bits;
+            bits += 16u;
         }
         here = lcode + (hold & lmask);
       dolen:
@@ -180,10 +186,8 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
             }
             Tracevv((stderr, "inflate:         length %u\n", len));
             if (bits < 15u) {
-                hold += static_cast<unsigned long>(read_in()) << bits;
-                bits += 8u;
-                hold += static_cast<unsigned long>(read_in()) << bits;
-                bits += 8u;
+                hold += read_in2() << bits;
+                bits += 16u;
             }
             here = dcode + (hold & dmask);
           dodist:

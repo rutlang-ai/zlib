@@ -188,16 +188,20 @@ local const config configuration_table[10] = {
 local void slide_hash(deflate_state *s) {
     uInt wsize = s->w_size;
 #if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
-    zlib_safe::SafeSpan<Pos> head_span(s->head, static_cast<size_t>(s->hash_size));
-    for (size_t i = 0; i < head_span.size(); ++i) {
-        const unsigned m = head_span[i];
-        head_span[i] = static_cast<Pos>(m >= wsize ? m - wsize : NIL);
+    const size_t hash_n = static_cast<size_t>(s->hash_size);
+    if (hash_n != 0 && s->head == Z_NULL) SAFECPP_TRAP("slide_hash null head");
+    Posf * const head = s->head;
+    for (size_t i = 0; i < hash_n; ++i) {
+        const Pos m = head[i];
+        head[i] = m >= wsize ? static_cast<Pos>(m - wsize) : static_cast<Pos>(NIL);
     }
 #ifndef FASTEST
-    zlib_safe::SafeSpan<Pos> prev_span(s->prev, static_cast<size_t>(wsize));
-    for (size_t i = 0; i < prev_span.size(); ++i) {
-        const unsigned m = prev_span[i];
-        prev_span[i] = static_cast<Pos>(m >= wsize ? m - wsize : NIL);
+    const size_t prev_n = static_cast<size_t>(wsize);
+    if (prev_n != 0 && s->prev == Z_NULL) SAFECPP_TRAP("slide_hash null prev");
+    Posf * const prev = s->prev;
+    for (size_t i = 0; i < prev_n; ++i) {
+        const Pos m = prev[i];
+        prev[i] = m >= wsize ? static_cast<Pos>(m - wsize) : static_cast<Pos>(NIL);
     }
 #endif
 #else
@@ -1471,7 +1475,26 @@ local uInt longest_match(deflate_state *s, IPos cur_match) {
          * However the length of the match is limited to the lookahead, so
          * the output of deflate is not affected by the uninitialized values.
          */
-#if (defined(UNALIGNED_OK) && MAX_MATCH == 258)
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP) && (MAX_MATCH == 258)
+        if (match[best_len]     != scan_end  ||
+            match[best_len - 1] != scan_end1 ||
+            match[0]            != scan[0]   ||
+            match[1]            != scan[1])      continue;
+
+        len = 2;
+        while (len + 8 <= MAX_MATCH) {
+            uint64_t a = 0;
+            uint64_t b = 0;
+            __builtin_memcpy(&a, scan + len, 8);
+            __builtin_memcpy(&b, match + len, 8);
+            const uint64_t diff = a ^ b;
+            if (diff != 0) {
+                len += __builtin_ctzll(diff) >> 3;
+                break;
+            }
+            len += 8;
+        }
+#elif (defined(UNALIGNED_OK) && MAX_MATCH == 258)
         /* This code assumes sizeof(unsigned short) == 2. Do not use
          * UNALIGNED_OK if your compiler uses a different size.
          */

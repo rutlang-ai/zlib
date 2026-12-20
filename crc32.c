@@ -31,6 +31,78 @@
 #endif
 
 #include "zutil.h"      /* for Z_U4, Z_U8, z_crc_t, and FAR definitions */
+#include "safecpp_zlib.h"
+
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP) && \
+    (defined(__x86_64__) || defined(_M_X64)) && \
+    (defined(__clang__) || defined(__GNUC__))
+#  include <smmintrin.h>
+#  include <wmmintrin.h>
+#  define ZLIB_SAFECPP_X86_PCLMUL 1
+
+namespace {
+
+__attribute__((target("pclmul,sse4.1")))
+uint32_t crc32_pclmul_fold(uint32_t crc_inv, const unsigned char *buf, size_t len) noexcept {
+    // Standard Intel ISO 3309 / IEEE 802.3 reflected CRC-32 folding constants.
+    const __m128i k1k2 = _mm_set_epi64x(0x00000001c6e41596LL, 0x0000000154442bd4LL);
+    const __m128i k3k4 = _mm_set_epi64x(0x00000000ccaa009eLL, 0x00000001751997d0LL);
+    const __m128i k5k0 = _mm_set_epi64x(0x0000000000000000LL, 0x0000000163cd6124LL);
+    const __m128i poly_mu = _mm_set_epi64x(0x00000001f7011641LL, 0x00000001db710641LL);
+    const __m128i mask32 = _mm_set_epi32(0, 0, 0, -1);
+
+    auto load128 = [](const unsigned char *p) noexcept -> __m128i {
+        return _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
+    };
+
+    __m128i x0 = _mm_xor_si128(load128(buf), _mm_cvtsi32_si128(static_cast<int>(crc_inv)));
+    __m128i x1 = load128(buf + 16);
+    __m128i x2 = load128(buf + 32);
+    __m128i x3 = load128(buf + 48);
+    buf += 64;
+    len -= 64;
+
+    while (len >= 64) {
+        __m128i y0 = _mm_clmulepi64_si128(x0, k1k2, 0x00);
+        __m128i y1 = _mm_clmulepi64_si128(x1, k1k2, 0x00);
+        __m128i y2 = _mm_clmulepi64_si128(x2, k1k2, 0x00);
+        __m128i y3 = _mm_clmulepi64_si128(x3, k1k2, 0x00);
+        x0 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x0, k1k2, 0x11), y0), load128(buf));
+        x1 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x1, k1k2, 0x11), y1), load128(buf + 16));
+        x2 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x2, k1k2, 0x11), y2), load128(buf + 32));
+        x3 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x3, k1k2, 0x11), y3), load128(buf + 48));
+        buf += 64;
+        len -= 64;
+    }
+
+    // Fold 4x128 -> 1x128
+    x1 = _mm_xor_si128(x1, _mm_xor_si128(_mm_clmulepi64_si128(x0, k3k4, 0x00),
+                                         _mm_clmulepi64_si128(x0, k3k4, 0x11)));
+    x2 = _mm_xor_si128(x2, _mm_xor_si128(_mm_clmulepi64_si128(x1, k3k4, 0x00),
+                                         _mm_clmulepi64_si128(x1, k3k4, 0x11)));
+    x3 = _mm_xor_si128(x3, _mm_xor_si128(_mm_clmulepi64_si128(x2, k3k4, 0x00),
+                                         _mm_clmulepi64_si128(x2, k3k4, 0x11)));
+
+    while (len >= 16) {
+        x3 = _mm_xor_si128(load128(buf),
+                           _mm_xor_si128(_mm_clmulepi64_si128(x3, k3k4, 0x00),
+                                         _mm_clmulepi64_si128(x3, k3k4, 0x11)));
+        buf += 16;
+        len -= 16;
+    }
+
+    // Fold 128 -> 64 -> 32 via Barrett reduction
+    __m128i r = _mm_xor_si128(_mm_clmulepi64_si128(x3, k3k4, 0x10), _mm_srli_si128(x3, 8));
+    r = _mm_xor_si128(_mm_clmulepi64_si128(_mm_and_si128(r, mask32), k5k0, 0x00),
+                      _mm_srli_si128(r, 4));
+    __m128i t1 = _mm_clmulepi64_si128(_mm_and_si128(r, mask32), poly_mu, 0x10);
+    __m128i t2 = _mm_clmulepi64_si128(_mm_and_si128(t1, mask32), poly_mu, 0x00);
+    r = _mm_xor_si128(r, t2);
+    return static_cast<uint32_t>(_mm_extract_epi32(r, 1));
+}
+
+}  // namespace
+#endif
 
 #ifdef HAVE_S390X_VX
 #  include "contrib/crc32vx/crc32_vx_hooks.h"
@@ -523,6 +595,20 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
     /* Pre-condition the CRC */
     crc = (~crc) & 0xffffffff;
 
+#ifdef ZLIB_SAFECPP_X86_PCLMUL
+    if (len >= 64 && __builtin_cpu_supports("pclmul") && __builtin_cpu_supports("sse4.1")) {
+        const size_t folded = len & ~size_t{15};
+        crc = crc32_pclmul_fold(static_cast<uint32_t>(crc), buf, folded);
+        buf += folded;
+        len -= folded;
+        while (len) {
+            len--;
+            crc = (crc >> 8) ^ crc_table[(crc ^ *buf++) & 0xff];
+        }
+        return crc ^ 0xffffffffUL;
+    }
+#endif
+
     /* Compute the CRC up to a word boundary. */
     while (len && ((z_size_t)buf & 7) != 0) {
         len--;
@@ -633,6 +719,20 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
 
     /* Pre-condition the CRC */
     crc = (~crc) & 0xffffffff;
+
+#ifdef ZLIB_SAFECPP_X86_PCLMUL
+    if (len >= 64 && __builtin_cpu_supports("pclmul") && __builtin_cpu_supports("sse4.1")) {
+        const size_t folded = len & ~size_t{15};
+        crc = crc32_pclmul_fold(static_cast<uint32_t>(crc), buf, folded);
+        buf += folded;
+        len -= folded;
+        while (len) {
+            len--;
+            crc = (crc >> 8) ^ crc_table[(crc ^ *buf++) & 0xff];
+        }
+        return crc ^ 0xffffffffUL;
+    }
+#endif
 
 #ifdef W
 
