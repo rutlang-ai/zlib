@@ -107,13 +107,42 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
     dmask = (1U << state->distbits) - 1U;
 
     auto read_in = [&]() noexcept -> unsigned char {
-        const unsigned char byte = in_span[in_pos];
-        in_pos++;
-        return byte;
+        return in_span.data()[in_pos++];
     };
     auto write_out = [&](unsigned char byte) noexcept {
-        out_span[out_pos] = byte;
-        out_pos++;
+        out_span.data()[out_pos++] = byte;
+    };
+    auto copy_from_win = [&](size_t win_pos, unsigned count) noexcept {
+        if (!win_span.in_bounds(win_pos, static_cast<size_t>(count)) ||
+            !out_span.in_bounds(out_pos, static_cast<size_t>(count))) {
+            SAFECPP_TRAP("inflate_fast window copy out of bounds");
+        }
+        __builtin_memcpy(out_span.data() + out_pos, win_span.data() + win_pos, count);
+        out_pos += count;
+    };
+    auto copy_from_out = [&](size_t dist_val, unsigned count) noexcept {
+        if (dist_val == 0 || dist_val > out_pos ||
+            !out_span.in_bounds(out_pos, static_cast<size_t>(count))) {
+            SAFECPP_TRAP("inflate_fast output copy out of bounds");
+        }
+        unsigned char* dst = out_span.data() + out_pos;
+        const unsigned char* src = dst - dist_val;
+        out_pos += count;
+        if (dist_val >= static_cast<size_t>(count)) {
+            __builtin_memcpy(dst, src, count);
+            return;
+        }
+        unsigned rem = count;
+        while (rem > 2u) {
+            *dst++ = *src++;
+            *dst++ = *src++;
+            *dst++ = *src++;
+            rem -= 3u;
+        }
+        if (rem) {
+            *dst++ = *src++;
+            if (rem > 1u) *dst++ = *src++;
+        }
     };
 
     /* decode literals and length/distances until end-of-block or not enough
@@ -215,62 +244,43 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
 #endif
                     }
                     if (wnext == 0u) {          /* very common case */
-                        size_t win_pos = static_cast<size_t>(wsize) - static_cast<size_t>(op);
+                        const size_t win_pos = static_cast<size_t>(wsize) - static_cast<size_t>(op);
                         const unsigned take = op < len ? op : len;
-                        for (unsigned k = 0; k < take; ++k) {
-                            write_out(win_span[win_pos + k]);
-                        }
+                        copy_from_win(win_pos, take);
                         len -= take;
                         if (len != 0u) {
-                            size_t src_pos = out_pos - static_cast<size_t>(dist);
-                            for (unsigned k = 0; k < len; ++k) {
-                                write_out(out_span[src_pos + k]);
-                            }
+                            copy_from_out(static_cast<size_t>(dist), len);
                         }
                     }
                     else if (wnext < op) {      /* wrap around window */
-                        size_t win_pos = static_cast<size_t>(wsize) + static_cast<size_t>(wnext) -
-                                         static_cast<size_t>(op);
+                        const size_t win_pos = static_cast<size_t>(wsize) +
+                                               static_cast<size_t>(wnext) -
+                                               static_cast<size_t>(op);
                         const unsigned tail_avail = op - wnext;
                         const unsigned take_tail = tail_avail < len ? tail_avail : len;
-                        for (unsigned k = 0; k < take_tail; ++k) {
-                            write_out(win_span[win_pos + k]);
-                        }
+                        copy_from_win(win_pos, take_tail);
                         len -= take_tail;
                         if (len != 0u) {
                             const unsigned take_head = wnext < len ? wnext : len;
-                            for (unsigned k = 0; k < take_head; ++k) {
-                                write_out(win_span[k]);
-                            }
+                            copy_from_win(0, take_head);
                             len -= take_head;
                         }
                         if (len != 0u) {
-                            size_t src_pos = out_pos - static_cast<size_t>(dist);
-                            for (unsigned k = 0; k < len; ++k) {
-                                write_out(out_span[src_pos + k]);
-                            }
+                            copy_from_out(static_cast<size_t>(dist), len);
                         }
                     }
                     else {                      /* contiguous in window */
-                        size_t win_pos = static_cast<size_t>(wnext) - static_cast<size_t>(op);
+                        const size_t win_pos = static_cast<size_t>(wnext) - static_cast<size_t>(op);
                         const unsigned take = op < len ? op : len;
-                        for (unsigned k = 0; k < take; ++k) {
-                            write_out(win_span[win_pos + k]);
-                        }
+                        copy_from_win(win_pos, take);
                         len -= take;
                         if (len != 0u) {
-                            size_t src_pos = out_pos - static_cast<size_t>(dist);
-                            for (unsigned k = 0; k < len; ++k) {
-                                write_out(out_span[src_pos + k]);
-                            }
+                            copy_from_out(static_cast<size_t>(dist), len);
                         }
                     }
                 }
                 else {
-                    size_t src_pos = out_pos - static_cast<size_t>(dist);
-                    for (unsigned k = 0; k < len; ++k) {
-                        write_out(out_span[src_pos + k]);
-                    }
+                    copy_from_out(static_cast<size_t>(dist), len);
                 }
             }
             else if ((op & 64u) == 0u) {        /* 2nd level distance code */
