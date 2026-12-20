@@ -7,6 +7,7 @@
 #include "inftrees.h"
 #include "inflate.h"
 #include "inffast.h"
+#include "safecpp_zlib.h"
 
 #ifdef ASMINF
 #  pragma message("Assembler code may have bugs -- use at your own risk")
@@ -76,6 +77,252 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
 
     /* copy state to local variables */
     state = (struct inflate_state FAR *)strm->state;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+    if (strm->avail_in < 6u || strm->avail_out < 258u || start < strm->avail_out ||
+        state->bits > 32u || state->lenbits > 15u || state->distbits > 15u) {
+        SAFECPP_TRAP("inflate_fast entry precondition violated");
+    }
+    const size_t in_cap = static_cast<size_t>(strm->avail_in);
+    const size_t in_limit = in_cap - 5u;
+    const size_t out_cap = static_cast<size_t>(start);
+    const size_t out_limit = out_cap - 257u;
+    size_t in_pos = 0;
+    size_t out_pos = static_cast<size_t>(start - strm->avail_out);
+    zlib_safe::SafeSpan<const unsigned char> in_span(strm->next_in, in_cap);
+    unsigned char FAR *out_base = strm->next_out - out_pos;
+    zlib_safe::SafeSpan<unsigned char> out_span(out_base, out_cap);
+#ifdef INFLATE_STRICT
+    dmax = state->dmax;
+#endif
+    wsize = state->wsize;
+    whave = state->whave;
+    wnext = state->wnext;
+    window = state->window;
+    zlib_safe::SafeSpan<const unsigned char> win_span(window, static_cast<size_t>(wsize));
+    hold = state->hold;
+    bits = state->bits;
+    lcode = state->lencode;
+    dcode = state->distcode;
+    lmask = (1U << state->lenbits) - 1U;
+    dmask = (1U << state->distbits) - 1U;
+
+    auto read_in = [&]() noexcept -> unsigned char {
+        const unsigned char byte = in_span[in_pos];
+        in_pos++;
+        return byte;
+    };
+    auto write_out = [&](unsigned char byte) noexcept {
+        out_span[out_pos] = byte;
+        out_pos++;
+    };
+
+    /* decode literals and length/distances until end-of-block or not enough
+       input data or output space */
+    do {
+        if (bits < 15u) {
+            hold += static_cast<unsigned long>(read_in()) << bits;
+            bits += 8u;
+            hold += static_cast<unsigned long>(read_in()) << bits;
+            bits += 8u;
+        }
+        here = lcode + (hold & lmask);
+      dolen:
+        op = static_cast<unsigned>(here->bits);
+        hold >>= op;
+        bits -= op;
+        op = static_cast<unsigned>(here->op);
+        if (op == 0u) {                         /* literal */
+            Tracevv((stderr, here->val >= 0x20 && here->val < 0x7f ?
+                    "inflate:         literal '%c'\n" :
+                    "inflate:         literal 0x%02x\n", here->val));
+            write_out(static_cast<unsigned char>(here->val));
+        }
+        else if (op & 16u) {                    /* length base */
+            len = static_cast<unsigned>(here->val);
+            op &= 15u;                          /* number of extra bits */
+            if (op) {
+                if (bits < op) {
+                    hold += static_cast<unsigned long>(read_in()) << bits;
+                    bits += 8u;
+                }
+                len += static_cast<unsigned>(hold) & ((1U << op) - 1U);
+                hold >>= op;
+                bits -= op;
+            }
+            Tracevv((stderr, "inflate:         length %u\n", len));
+            if (bits < 15u) {
+                hold += static_cast<unsigned long>(read_in()) << bits;
+                bits += 8u;
+                hold += static_cast<unsigned long>(read_in()) << bits;
+                bits += 8u;
+            }
+            here = dcode + (hold & dmask);
+          dodist:
+            op = static_cast<unsigned>(here->bits);
+            hold >>= op;
+            bits -= op;
+            op = static_cast<unsigned>(here->op);
+            if (op & 16u) {                     /* distance base */
+                dist = static_cast<unsigned>(here->val);
+                op &= 15u;                      /* number of extra bits */
+                if (bits < op) {
+                    hold += static_cast<unsigned long>(read_in()) << bits;
+                    bits += 8u;
+                    if (bits < op) {
+                        hold += static_cast<unsigned long>(read_in()) << bits;
+                        bits += 8u;
+                    }
+                }
+                dist += static_cast<unsigned>(hold) & ((1U << op) - 1U);
+#ifdef INFLATE_STRICT
+                if (dist > dmax) {
+                    strm->msg = (z_const char *)
+                        "invalid distance too far back";
+                    state->mode = BAD;
+                    break;
+                }
+#endif
+                hold >>= op;
+                bits -= op;
+                Tracevv((stderr, "inflate:         distance %u\n", dist));
+                if (static_cast<size_t>(dist) > out_pos) {  /* copy from window */
+                    op = dist - static_cast<unsigned>(out_pos);
+                    if (op > whave) {
+                        if (state->sane) {
+                            strm->msg = (z_const char *)
+                                "invalid distance too far back";
+                            state->mode = BAD;
+                            break;
+                        }
+#ifdef INFLATE_ALLOW_INVALID_DISTANCE_TOOFAR_ARRR
+                        if (len <= op - whave) {
+                            do {
+                                write_out(0);
+                            } while (--len);
+                            continue;
+                        }
+                        len -= op - whave;
+                        do {
+                            write_out(0);
+                        } while (--op > whave);
+                        if (op == 0u) {
+                            size_t src_pos = out_pos - static_cast<size_t>(dist);
+                            do {
+                                write_out(out_span[src_pos++]);
+                            } while (--len);
+                            continue;
+                        }
+#endif
+                    }
+                    if (wnext == 0u) {          /* very common case */
+                        size_t win_pos = static_cast<size_t>(wsize) - static_cast<size_t>(op);
+                        const unsigned take = op < len ? op : len;
+                        for (unsigned k = 0; k < take; ++k) {
+                            write_out(win_span[win_pos + k]);
+                        }
+                        len -= take;
+                        if (len != 0u) {
+                            size_t src_pos = out_pos - static_cast<size_t>(dist);
+                            for (unsigned k = 0; k < len; ++k) {
+                                write_out(out_span[src_pos + k]);
+                            }
+                        }
+                    }
+                    else if (wnext < op) {      /* wrap around window */
+                        size_t win_pos = static_cast<size_t>(wsize) + static_cast<size_t>(wnext) -
+                                         static_cast<size_t>(op);
+                        const unsigned tail_avail = op - wnext;
+                        const unsigned take_tail = tail_avail < len ? tail_avail : len;
+                        for (unsigned k = 0; k < take_tail; ++k) {
+                            write_out(win_span[win_pos + k]);
+                        }
+                        len -= take_tail;
+                        if (len != 0u) {
+                            const unsigned take_head = wnext < len ? wnext : len;
+                            for (unsigned k = 0; k < take_head; ++k) {
+                                write_out(win_span[k]);
+                            }
+                            len -= take_head;
+                        }
+                        if (len != 0u) {
+                            size_t src_pos = out_pos - static_cast<size_t>(dist);
+                            for (unsigned k = 0; k < len; ++k) {
+                                write_out(out_span[src_pos + k]);
+                            }
+                        }
+                    }
+                    else {                      /* contiguous in window */
+                        size_t win_pos = static_cast<size_t>(wnext) - static_cast<size_t>(op);
+                        const unsigned take = op < len ? op : len;
+                        for (unsigned k = 0; k < take; ++k) {
+                            write_out(win_span[win_pos + k]);
+                        }
+                        len -= take;
+                        if (len != 0u) {
+                            size_t src_pos = out_pos - static_cast<size_t>(dist);
+                            for (unsigned k = 0; k < len; ++k) {
+                                write_out(out_span[src_pos + k]);
+                            }
+                        }
+                    }
+                }
+                else {
+                    size_t src_pos = out_pos - static_cast<size_t>(dist);
+                    for (unsigned k = 0; k < len; ++k) {
+                        write_out(out_span[src_pos + k]);
+                    }
+                }
+            }
+            else if ((op & 64u) == 0u) {        /* 2nd level distance code */
+                here = dcode + here->val + (hold & ((1U << op) - 1U));
+                goto dodist;
+            }
+            else {
+                strm->msg = (z_const char *)"invalid distance code";
+                state->mode = BAD;
+                break;
+            }
+        }
+        else if ((op & 64u) == 0u) {            /* 2nd level length code */
+            here = lcode + here->val + (hold & ((1U << op) - 1U));
+            goto dolen;
+        }
+        else if (op & 32u) {                    /* end-of-block */
+            Tracevv((stderr, "inflate:         end of block\n"));
+            state->mode = TYPE;
+            break;
+        }
+        else {
+            strm->msg = (z_const char *)"invalid literal/length code";
+            state->mode = BAD;
+            break;
+        }
+    } while (in_pos < in_limit && out_pos < out_limit);
+
+    /* return unused bytes consumed during this inflate_fast() call */
+    len = bits >> 3;
+    if (static_cast<size_t>(len) > in_pos) {
+        len = static_cast<unsigned>(in_pos);
+    }
+    in_pos -= len;
+    bits -= len << 3;
+    hold &= (1UL << bits) - 1UL;
+
+    /* update state and return */
+    strm->next_in = strm->next_in + in_pos;
+    strm->next_out = out_base + out_pos;
+    strm->avail_in = static_cast<unsigned>(in_cap - in_pos);
+    strm->avail_out = static_cast<unsigned>(out_cap - out_pos);
+    state->hold = hold;
+    state->bits = bits;
+    (void)in;
+    (void)last;
+    (void)out;
+    (void)beg;
+    (void)end;
+    (void)from;
+    return;
+#else
     in = strm->next_in;
     last = in + (strm->avail_in - 5);
     out = strm->next_out;
@@ -302,6 +549,7 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
     state->hold = hold;
     state->bits = bits;
     return;
+#endif
 }
 
 /*

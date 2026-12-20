@@ -25,6 +25,7 @@
 /zlib.pc
 /configure.log
 /build
+/build-*
 
 .DS_Store
 .vs

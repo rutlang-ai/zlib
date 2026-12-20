@@ -57,8 +57,16 @@ typedef enum {
     DISTS
 } codetype;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 int ZLIB_INTERNAL inflate_table(codetype type, unsigned short FAR *lens,
                                 unsigned codes, code FAR * FAR *table,
                                 unsigned FAR *bits, unsigned short FAR *work);
 struct inflate_state;
 void ZLIB_INTERNAL inflate_fixed(struct inflate_state FAR *state);
+
+#ifdef __cplusplus
+}
+#endif

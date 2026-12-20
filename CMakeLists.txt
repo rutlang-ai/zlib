@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.12...3.31)
 
 project(
     zlib
-    LANGUAGES C
+    LANGUAGES C CXX
     VERSION 1.3.2
     HOMEPAGE_URL "https://zlib.net/"
     DESCRIPTION "a general-purpose lossless data-compression library")
@@ -22,7 +22,38 @@ set(CPACK_RESOURCE_FILE_README ${zlib_SOURCE_DIR}/README)
 option(ZLIB_BUILD_TESTING "Enable Zlib Examples as tests" ON)
 option(ZLIB_BUILD_SHARED "Enable building zlib shared library" ON)
 option(ZLIB_BUILD_STATIC "Enable building zlib static library" ON)
+option(ZLIB_BUILD_SOLO "Enable building freestanding Z_SOLO safecpp static codec" ON)
+option(ZLIB_SAFECPP "Compile core codec as freestanding C++23 using rutlang-ai/safecpp" ON)
+option(ZLIB_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+set(ZLIB_SAFECPP_DIR "" CACHE PATH "Optional local path to rutlang-ai/safecpp checkout")
 option(ZLIB_INSTALL "Enable installation of zlib" ON)
+
+if(ZLIB_SANITIZE)
+    set(_ZLIB_SAN "-fsanitize=address,undefined -fno-omit-frame-pointer")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${_ZLIB_SAN}")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${_ZLIB_SAN}")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${_ZLIB_SAN}")
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${_ZLIB_SAN}")
+endif()
+
+if(ZLIB_SAFECPP)
+    set(CMAKE_CXX_STANDARD 23)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+    if(ZLIB_SAFECPP_DIR)
+        add_subdirectory("${ZLIB_SAFECPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/safecpp" EXCLUDE_FROM_ALL)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(
+            safecpp
+            GIT_REPOSITORY https://github.com/rutlang-ai/safecpp.git
+            GIT_TAG 0fad30a05602d32d01e9afbd02687e982314c5e7
+            GIT_SHALLOW TRUE)
+        set(SAFECPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+        set(SAFECPP_BUILD_CLANG_PLUGIN OFF CACHE BOOL "" FORCE)
+        FetchContent_MakeAvailable(safecpp)
+    endif()
+endif()
 option(ZLIB_PREFIX "prefix for all types and library functions, see zconf.h.in"
        OFF)
 mark_as_advanced(ZLIB_PREFIX)
@@ -129,8 +160,27 @@ set(ZLIB_PRIVATE_HDRS
     inffixed.h
     inflate.h
     inftrees.h
+    safecpp_zlib.h
     trees.h
     zutil.h)
+
+set(ZLIB_CORE_SAFECPP_SRCS
+    adler32.c
+    crc32.c
+    deflate.c
+    inflate.c
+    inftrees.c
+    inffast.c
+    trees.c
+    zutil.c)
+
+if(ZLIB_SAFECPP)
+    set_source_files_properties(
+        ${ZLIB_CORE_SAFECPP_SRCS}
+        PROPERTIES
+            LANGUAGE CXX
+            COMPILE_OPTIONS "-fno-exceptions;-fno-rtti;-fno-unwind-tables;-fno-asynchronous-unwind-tables")
+endif()
 
 set(ZLIB_SRCS
     adler32.c
@@ -179,6 +229,17 @@ if(ZLIB_BUILD_SHARED)
                                               VERSION ${INSTALL_VERSION})
     endif(NOT CYGWIN)
 
+    if(ZLIB_SAFECPP)
+        target_link_libraries(zlib PRIVATE $<BUILD_INTERFACE:safecpp::headers>)
+        target_compile_definitions(zlib PRIVATE ZLIB_USE_SAFECPP=1)
+        if(NOT ZLIB_SANITIZE)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+                target_link_options(zlib PRIVATE -nostdlib++)
+            elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+                set_target_properties(zlib PROPERTIES LINKER_LANGUAGE C)
+            endif()
+        endif()
+    endif()
     set_target_properties(
         zlib
         PROPERTIES DEFINE_SYMBOL ZLIB_DLL
@@ -217,10 +278,32 @@ if(ZLIB_BUILD_STATIC)
                 $<$<BOOL:${MSVC}>:_CRT_SECURE_NO_DEPRECATE>
                 $<$<BOOL:${MSVC}>:_CRT_NONSTDC_NO_DEPRECATE>
         PUBLIC $<$<BOOL:${HAVE_OFF64_T}>:_LARGEFILE64_SOURCE=1>)
+    if(ZLIB_SAFECPP)
+        target_link_libraries(zlibstatic PRIVATE $<BUILD_INTERFACE:safecpp::headers>)
+        target_compile_definitions(zlibstatic PRIVATE ZLIB_USE_SAFECPP=1)
+    endif()
     set_target_properties(
         zlibstatic PROPERTIES EXPORT_NAME ZLIBSTATIC OUTPUT_NAME
                                                      z${zlib_static_suffix})
 endif(ZLIB_BUILD_STATIC)
+
+if(ZLIB_BUILD_SOLO)
+    add_library(zlib_solo_safecpp STATIC ${ZLIB_CORE_SAFECPP_SRCS} ${ZLIB_PUBLIC_HDRS}
+                                         ${ZLIB_PRIVATE_HDRS})
+    add_library(ZLIB::SOLO_SAFECPP ALIAS zlib_solo_safecpp)
+    target_include_directories(
+        zlib_solo_safecpp
+        PUBLIC $<BUILD_INTERFACE:${zlib_BINARY_DIR}>
+               $<BUILD_INTERFACE:${zlib_SOURCE_DIR}>)
+    target_compile_definitions(
+        zlib_solo_safecpp
+        PRIVATE ZLIB_BUILD Z_SOLO Z_PREFIX ZLIB_CONST
+                $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
+                $<$<BOOL:${ZLIB_SAFECPP}>:ZLIB_USE_SAFECPP=1>)
+    if(ZLIB_SAFECPP)
+        target_link_libraries(zlib_solo_safecpp PRIVATE safecpp::headers)
+    endif()
+endif(ZLIB_BUILD_SOLO)
 
 if(ZLIB_INSTALL)
     if(ZLIB_BUILD_SHARED)

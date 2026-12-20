@@ -29,6 +29,10 @@
 #  include <stdlib.h>
 #endif
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifndef local
 #  define local static
 #endif
@@ -327,5 +331,9 @@ local void z_once(z_once_t *state, void (*init)(void)) {
 #endif /* ?atomics */
 
 #endif /* Z_ONCE */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ZUTIL_H */

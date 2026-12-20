@@ -15,6 +15,7 @@
 #include "zutil.h"
 #include "inftrees.h"
 #include "inflate.h"
+#include "safecpp_zlib.h"
 
 #ifndef NULL
 #  define NULL 0
@@ -112,11 +113,29 @@ int ZLIB_INTERNAL inflate_table(codetype type, unsigned short FAR *lens,
        decoding tables.
      */
 
-    /* accumulate lengths for codes (assumes lens[] all in 0..MAXBITS) */
+    /* accumulate lengths for codes */
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+    const size_t max_table_cap =
+        (type == LENS) ? static_cast<size_t>(ENOUGH_LENS)
+                       : (type == DISTS ? static_cast<size_t>(ENOUGH_DISTS)
+                                        : static_cast<size_t>(ENOUGH));
+    zlib_safe::SafeSpan<unsigned short> lens_span(lens, static_cast<size_t>(codes));
+    zlib_safe::SafeSpan<unsigned short> work_span(work, static_cast<size_t>(codes));
+    zlib_safe::SafeSpan<code> table_span(*table, max_table_cap);
+
+    for (auto i : zlib_safe::checked_index_range<MAXBITS + 1>::constant<MAXBITS + 1>())
+        count[i.value()] = 0;
+    for (sym = 0; sym < codes; sym++) {
+        zlib_safe::HuffBits bits_len;
+        if (!bits_len.try_set(lens_span[sym])) return -1;
+        count[bits_len.value()]++;
+    }
+#else
     for (len = 0; len <= MAXBITS; len++)
         count[len] = 0;
     for (sym = 0; sym < codes; sym++)
         count[lens[sym]]++;
+#endif
 
     /* bound code lengths, force root to be within code lengths */
     root = *bits;
@@ -148,12 +167,28 @@ int ZLIB_INTERNAL inflate_table(codetype type, unsigned short FAR *lens,
 
     /* generate offsets into symbol table for each length for sorting */
     offs[1] = 0;
-    for (len = 1; len < MAXBITS; len++)
+    for (len = 1; len < MAXBITS; len++) {
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+        unsigned short next_off = 0;
+        if (zlib_safe::add_overflow(offs[len], count[len], &next_off)) return -1;
+        offs[len + 1] = next_off;
+#else
         offs[len + 1] = offs[len] + count[len];
+#endif
+    }
 
     /* sort symbols by length, by symbol order within each length */
-    for (sym = 0; sym < codes; sym++)
+    for (sym = 0; sym < codes; sym++) {
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+        const unsigned short l = lens_span[sym];
+        if (l != 0) {
+            const size_t pos = static_cast<size_t>(offs[l]++);
+            work_span[pos] = static_cast<unsigned short>(sym);
+        }
+#else
         if (lens[sym] != 0) work[offs[lens[sym]]++] = (unsigned short)sym;
+#endif
+    }
 
     /*
        Create and fill in decoding tables.  In this loop, the table being
@@ -221,6 +256,23 @@ int ZLIB_INTERNAL inflate_table(codetype type, unsigned short FAR *lens,
     for (;;) {
         /* create table entry */
         here.bits = (unsigned char)(len - drop);
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+        const unsigned short w_sym = work_span[sym];
+        if (static_cast<unsigned>(w_sym) + 1U < match) {
+            here.op = static_cast<unsigned char>(0);
+            here.val = w_sym;
+        }
+        else if (static_cast<unsigned>(w_sym) >= match) {
+            const size_t ext_idx = static_cast<size_t>(w_sym) - static_cast<size_t>(match);
+            const size_t ext_cap = (type == LENS) ? 31u : 32u;
+            here.op = static_cast<unsigned char>(zlib_safe::checked_at(extra, ext_cap, ext_idx));
+            here.val = zlib_safe::checked_at(base, ext_cap, ext_idx);
+        }
+        else {
+            here.op = static_cast<unsigned char>(32 + 64);         /* end of block */
+            here.val = 0;
+        }
+#else
         if (work[sym] + 1U < match) {
             here.op = (unsigned char)0;
             here.val = work[sym];
@@ -233,6 +285,7 @@ int ZLIB_INTERNAL inflate_table(codetype type, unsigned short FAR *lens,
             here.op = (unsigned char)(32 + 64);         /* end of block */
             here.val = 0;
         }
+#endif
 
         /* replicate for those indices with low len bits equal to huff */
         incr = 1U << (len - drop);
@@ -240,7 +293,13 @@ int ZLIB_INTERNAL inflate_table(codetype type, unsigned short FAR *lens,
         min = fill;                 /* save offset to next table */
         do {
             fill -= incr;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+            const size_t base_off = static_cast<size_t>(next - *table);
+            table_span[base_off + static_cast<size_t>(huff >> drop) + static_cast<size_t>(fill)] =
+                here;
+#else
             next[(huff >> drop) + fill] = here;
+#endif
         } while (fill != 0);
 
         /* backwards increment the len-bit code huff */
@@ -281,16 +340,26 @@ int ZLIB_INTERNAL inflate_table(codetype type, unsigned short FAR *lens,
             }
 
             /* check for enough space */
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+            if (!zlib_safe::try_add_to(&used, 1U << curr)) return 1;
+#else
             used += 1U << curr;
+#endif
             if ((type == LENS && used > ENOUGH_LENS) ||
                 (type == DISTS && used > ENOUGH_DISTS))
                 return 1;
 
             /* point entry in root table to sub-table */
             low = huff & mask;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+            table_span[low].op = static_cast<unsigned char>(curr);
+            table_span[low].bits = static_cast<unsigned char>(root);
+            table_span[low].val = static_cast<unsigned short>(next - *table);
+#else
             (*table)[low].op = (unsigned char)curr;
             (*table)[low].bits = (unsigned char)root;
             (*table)[low].val = (unsigned short)(next - *table);
+#endif
         }
     }
 
@@ -301,7 +370,12 @@ int ZLIB_INTERNAL inflate_table(codetype type, unsigned short FAR *lens,
         here.op = (unsigned char)64;            /* invalid code marker */
         here.bits = (unsigned char)(len - drop);
         here.val = (unsigned short)0;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+        const size_t base_off = static_cast<size_t>(next - *table);
+        table_span[base_off + static_cast<size_t>(huff)] = here;
+#else
         next[huff] = here;
+#endif
     }
 
     /* set return parameters */

@@ -35,6 +35,7 @@
 /* #define GEN_TREES_H */
 
 #include "deflate.h"
+#include "safecpp_zlib.h"
 
 #ifdef ZLIB_DEBUG
 #  include <ctype.h>
@@ -1093,6 +1094,37 @@ void ZLIB_INTERNAL _tr_flush_block(deflate_state *s, charf *buf,
  * the current block must be flushed.
  */
 int ZLIB_INTERNAL _tr_tally(deflate_state *s, unsigned dist, unsigned lc) {
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+#ifdef LIT_MEM
+    zlib_safe::checked_at(s->d_buf, static_cast<size_t>(s->lit_bufsize), s->sym_next) =
+        static_cast<ush>(dist);
+    zlib_safe::checked_at(s->l_buf, static_cast<size_t>(s->lit_bufsize), s->sym_next++) =
+        static_cast<uch>(lc);
+#else
+    zlib_safe::SafeSpan<uch> sym_span(s->sym_buf, static_cast<size_t>(s->sym_end));
+    sym_span[s->sym_next++] = static_cast<uch>(dist);
+    sym_span[s->sym_next++] = static_cast<uch>(dist >> 8);
+    sym_span[s->sym_next++] = static_cast<uch>(lc);
+#endif
+    if (dist == 0) {
+        /* lc is the unmatched char */
+        zlib_safe::checked_at(s->dyn_ltree, static_cast<size_t>(HEAP_SIZE), lc).Freq++;
+    } else {
+        s->matches++;
+        /* Here, lc is the match length - MIN_MATCH */
+        dist--;             /* dist = match distance - 1 */
+        Assert((ush)dist < (ush)MAX_DIST(s) &&
+               (ush)lc <= (ush)(MAX_MATCH-MIN_MATCH) &&
+               (ush)d_code(dist) < (ush)D_CODES,  "_tr_tally: bad match");
+
+        const size_t lcode =
+            static_cast<size_t>(zlib_safe::checked_at(_length_code, 256u, lc)) + LITERALS + 1u;
+        zlib_safe::checked_at(s->dyn_ltree, static_cast<size_t>(HEAP_SIZE), lcode).Freq++;
+        zlib_safe::checked_at(s->dyn_dtree, static_cast<size_t>(2 * D_CODES + 1), d_code(dist))
+            .Freq++;
+    }
+    return (s->sym_next == s->sym_end);
+#else
 #ifdef LIT_MEM
     s->d_buf[s->sym_next] = (ush)dist;
     s->l_buf[s->sym_next++] = (uch)lc;
@@ -1116,4 +1148,5 @@ int ZLIB_INTERNAL _tr_tally(deflate_state *s, unsigned dist, unsigned lc) {
         s->dyn_dtree[d_code(dist)].Freq++;
     }
     return (s->sym_next == s->sym_end);
+#endif
 }

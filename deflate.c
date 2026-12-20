@@ -50,6 +50,7 @@
 /* @(#) $Id$ */
 
 #include "deflate.h"
+#include "safecpp_zlib.h"
 
 const char deflate_copyright[] =
    " deflate 1.3.2 Copyright 1995-2026 Jean-loup Gailly and Mark Adler ";
@@ -185,9 +186,23 @@ local const config configuration_table[10] = {
 #  endif
 #endif
 local void slide_hash(deflate_state *s) {
+    uInt wsize = s->w_size;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+    zlib_safe::SafeSpan<Pos> head_span(s->head, static_cast<size_t>(s->hash_size));
+    for (size_t i = 0; i < head_span.size(); ++i) {
+        const unsigned m = head_span[i];
+        head_span[i] = static_cast<Pos>(m >= wsize ? m - wsize : NIL);
+    }
+#ifndef FASTEST
+    zlib_safe::SafeSpan<Pos> prev_span(s->prev, static_cast<size_t>(wsize));
+    for (size_t i = 0; i < prev_span.size(); ++i) {
+        const unsigned m = prev_span[i];
+        prev_span[i] = static_cast<Pos>(m >= wsize ? m - wsize : NIL);
+    }
+#endif
+#else
     unsigned n, m;
     Posf *p;
-    uInt wsize = s->w_size;
 
     n = s->hash_size;
     p = &s->head[n];
@@ -205,6 +220,7 @@ local void slide_hash(deflate_state *s) {
          * its value will never be used.
          */
     } while (--n);
+#endif
 #endif
     s->slid = 1;
 }
@@ -431,11 +447,23 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
         windowBits -= 16;
     }
 #endif
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+    zlib_safe::range_int<1, MAX_MEM_LEVEL + 1> mem_level_checked;
+    zlib_safe::WindowBits wbits_checked;
+    zlib_safe::range_int<0, 10> level_checked;
+    zlib_safe::range_int<0, Z_FIXED + 1> strategy_checked;
+    if (!mem_level_checked.try_set(memLevel) || method != Z_DEFLATED ||
+        !wbits_checked.try_set(windowBits) || !level_checked.try_set(level) ||
+        !strategy_checked.try_set(strategy) || (windowBits == 8 && wrap != 1)) {
+        return Z_STREAM_ERROR;
+    }
+#else
     if (memLevel < 1 || memLevel > MAX_MEM_LEVEL || method != Z_DEFLATED ||
         windowBits < 8 || windowBits > 15 || level < 0 || level > 9 ||
         strategy < 0 || strategy > Z_FIXED || (windowBits == 8 && wrap != 1)) {
         return Z_STREAM_ERROR;
     }
+#endif
     if (windowBits == 8) windowBits = 9;  /* until 256-byte window bug fixed */
     s = (deflate_state *) ZALLOC(strm, 1, sizeof(deflate_state));
     if (s == Z_NULL) return Z_MEM_ERROR;

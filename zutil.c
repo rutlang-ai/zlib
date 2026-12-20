@@ -6,6 +6,7 @@
 /* @(#) $Id$ */
 
 #include "zutil.h"
+#include "safecpp_zlib.h"
 #ifndef Z_SOLO
 #  include "gzguts.h"
 #endif
@@ -151,31 +152,57 @@ const char * ZEXPORT zError(int err) {
 #ifndef HAVE_MEMCPY
 
 void ZLIB_INTERNAL zmemcpy(void FAR *dst, const void FAR *src, z_size_t n) {
-    uchf *p = dst;
-    const uchf *q = src;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+    zlib_safe::SafeSpan<uchf> d(static_cast<uchf *>(dst), n);
+    zlib_safe::SafeSpan<const uchf> s(static_cast<const uchf *>(src), n);
+    for (size_t i = 0; i < n; ++i) {
+        d[i] = s[i];
+    }
+#else
+    uchf *p = (uchf *)dst;
+    const uchf *q = (const uchf *)src;
     while (n) {
         *p++ = *q++;
         n--;
     }
+#endif
 }
 
 int ZLIB_INTERNAL zmemcmp(const void FAR *s1, const void FAR *s2, z_size_t n) {
-    const uchf *p = s1, *q = s2;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+    zlib_safe::SafeSpan<const uchf> a(static_cast<const uchf *>(s1), n);
+    zlib_safe::SafeSpan<const uchf> b(static_cast<const uchf *>(s2), n);
+    for (size_t i = 0; i < n; ++i) {
+        if (a[i] != b[i]) {
+            return static_cast<int>(a[i]) - static_cast<int>(b[i]);
+        }
+    }
+    return 0;
+#else
+    const uchf *p = (const uchf *)s1, *q = (const uchf *)s2;
     while (n) {
         if (*p++ != *q++)
             return (int)p[-1] - (int)q[-1];
         n--;
     }
     return 0;
+#endif
 }
 
 void ZLIB_INTERNAL zmemzero(void FAR *b, z_size_t len) {
-    uchf *p = b;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+    zlib_safe::SafeSpan<uchf> d(static_cast<uchf *>(b), len);
+    for (size_t i = 0; i < len; ++i) {
+        d[i] = 0;
+    }
+#else
+    uchf *p = (uchf *)b;
     if (len == 0) return;
     while (len) {
         *p++ = 0;
         len--;
     }
+#endif
 }
 
 #endif
@@ -299,8 +326,18 @@ extern void free(voidpf ptr);
 
 voidpf ZLIB_INTERNAL zcalloc(voidpf opaque, unsigned items, unsigned size) {
     (void)opaque;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+    size_t total = 0;
+    if (!zlib_safe::checked_mul_size(static_cast<size_t>(items),
+                                     static_cast<size_t>(size), &total)) {
+        return Z_NULL;
+    }
+    return sizeof(uInt) > 2 ? static_cast<voidpf>(malloc(total)) :
+                              static_cast<voidpf>(calloc(items, size));
+#else
     return sizeof(uInt) > 2 ? (voidpf)malloc(items * size) :
                               (voidpf)calloc(items, size);
+#endif
 }
 
 void ZLIB_INTERNAL zcfree(voidpf opaque, voidpf ptr) {

@@ -84,6 +84,7 @@
 #include "inftrees.h"
 #include "inflate.h"
 #include "inffast.h"
+#include "safecpp_zlib.h"
 
 local int inflateStateCheck(z_streamp strm) {
     struct inflate_state FAR *state;
@@ -256,6 +257,61 @@ local int updatewindow(z_streamp strm, const Bytef *end, unsigned copy) {
     state = (struct inflate_state FAR *)strm->state;
 
     /* if it hasn't been done already, allocate space for the window */
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+    zlib_safe::WindowBits wbits_checked;
+    if (!wbits_checked.try_set(state->wbits)) {
+        SAFECPP_TRAP("inflate updatewindow wbits out of [8, 15]");
+    }
+    const unsigned win_cap = 1U << static_cast<unsigned>(wbits_checked.value());
+    if (state->window == Z_NULL) {
+        state->window = static_cast<unsigned char FAR *>(
+            ZALLOC(strm, win_cap, sizeof(unsigned char)));
+        if (state->window == Z_NULL) return 1;
+    }
+
+    /* if window not in use yet, initialize */
+    if (state->wsize == 0) {
+        state->wsize = win_cap;
+        state->wnext = 0;
+        state->whave = 0;
+    }
+
+    zlib_safe::SafeSpan<unsigned char> win_span(state->window, static_cast<size_t>(state->wsize));
+    zlib_safe::SafeSpan<const unsigned char> src_span(end - copy, static_cast<size_t>(copy));
+
+    /* copy state->wsize or less output bytes into the circular window */
+    if (copy >= state->wsize) {
+        zlib_safe::copy_bytes(win_span,
+                              src_span.subspan(static_cast<size_t>(copy - state->wsize),
+                                               static_cast<size_t>(state->wsize)));
+        state->wnext = 0;
+        state->whave = state->wsize;
+    }
+    else {
+        if (state->wnext > state->wsize) {
+            SAFECPP_TRAP("inflate updatewindow wnext > wsize");
+        }
+        dist = state->wsize - state->wnext;
+        if (dist > copy) dist = copy;
+        zlib_safe::copy_bytes(
+            win_span.subspan(static_cast<size_t>(state->wnext), static_cast<size_t>(dist)),
+            src_span.subspan(0, static_cast<size_t>(dist)));
+        const unsigned rem = copy - dist;
+        if (rem) {
+            zlib_safe::copy_bytes(
+                win_span.subspan(0, static_cast<size_t>(rem)),
+                src_span.subspan(static_cast<size_t>(dist), static_cast<size_t>(rem)));
+            state->wnext = rem;
+            state->whave = state->wsize;
+        }
+        else {
+            state->wnext += dist;
+            if (state->wnext == state->wsize) state->wnext = 0;
+            if (state->whave < state->wsize) state->whave += dist;
+        }
+    }
+    return 0;
+#else
     if (state->window == Z_NULL) {
         state->window = (unsigned char FAR *)
                         ZALLOC(strm, 1U << state->wbits,
@@ -293,6 +349,7 @@ local int updatewindow(z_streamp strm, const Bytef *end, unsigned copy) {
         }
     }
     return 0;
+#endif
 }
 
 /* Macros for inflate(): */
@@ -802,11 +859,23 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
         case LENLENS:
             while (state->have < state->ncode) {
                 NEEDBITS(3);
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+                const unsigned ord_idx = zlib_safe::checked_at(order, 19u, state->have++);
+                zlib_safe::checked_at(state->lens, 320u, ord_idx) =
+                    static_cast<unsigned short>(BITS(3));
+#else
                 state->lens[order[state->have++]] = (unsigned short)BITS(3);
+#endif
                 DROPBITS(3);
             }
-            while (state->have < 19)
+            while (state->have < 19) {
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+                const unsigned ord_idx = zlib_safe::checked_at(order, 19u, state->have++);
+                zlib_safe::checked_at(state->lens, 320u, ord_idx) = 0;
+#else
                 state->lens[order[state->have++]] = 0;
+#endif
+            }
             state->next = state->codes;
             state->lencode = state->distcode = (const code FAR *)(state->next);
             state->lenbits = 7;
@@ -830,7 +899,11 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                 }
                 if (here.val < 16) {
                     DROPBITS(here.bits);
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+                    zlib_safe::checked_at(state->lens, 320u, state->have++) = here.val;
+#else
                     state->lens[state->have++] = here.val;
+#endif
                 }
                 else {
                     if (here.val == 16) {
@@ -842,7 +915,11 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                             state->mode = BAD;
                             break;
                         }
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+                        len = zlib_safe::checked_at(state->lens, 320u, state->have - 1u);
+#else
                         len = state->lens[state->have - 1];
+#endif
                         copy = 3 + BITS(2);
                         DROPBITS(2);
                     }
@@ -860,6 +937,19 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                         copy = 11 + BITS(7);
                         DROPBITS(7);
                     }
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+                    unsigned next_have = 0;
+                    if (!zlib_safe::checked_add_u32(state->have, copy, &next_have) ||
+                        next_have > state->nlen + state->ndist || next_have > 320u) {
+                        strm->msg = (z_const char *)
+                            "invalid bit length repeat";
+                        state->mode = BAD;
+                        break;
+                    }
+                    while (copy--)
+                        zlib_safe::checked_at(state->lens, 320u, state->have++) =
+                            static_cast<unsigned short>(len);
+#else
                     if (state->have + copy > state->nlen + state->ndist) {
                         strm->msg = (z_const char *)
                             "invalid bit length repeat";
@@ -868,6 +958,7 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                     }
                     while (copy--)
                         state->lens[state->have++] = (unsigned short)len;
+#endif
                 }
             }
 
@@ -1045,7 +1136,14 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                 }
                 if (copy > state->wnext) {
                     copy -= state->wnext;
+#if defined(__cplusplus) && defined(ZLIB_USE_SAFECPP)
+                    if (copy > state->wsize) {
+                        SAFECPP_TRAP("inflate MATCH window wrap underflow");
+                    }
                     from = state->window + (state->wsize - copy);
+#else
+                    from = state->window + (state->wsize - copy);
+#endif
                 }
                 else
                     from = state->window + (state->wnext - copy);

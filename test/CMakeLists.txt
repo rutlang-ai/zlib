@@ -316,3 +316,21 @@ set_tests_properties(
     zlib_add_subdirectory_exclude_test
     PROPERTIES FIXTURES_REQUIRED asx_build ENVIRONMENT
                CTEST_OUTPUT_ON_FAILURE=1)
+
+if(ZLIB_BUILD_SOLO AND ZLIB_SAFECPP)
+    add_executable(test_safecpp_zlib test_safecpp_zlib.cc)
+    target_link_libraries(test_safecpp_zlib PRIVATE ZLIB::SOLO_SAFECPP safecpp::headers)
+    target_compile_definitions(test_safecpp_zlib PRIVATE ZLIB_USE_SAFECPP=1)
+    target_compile_options(
+        test_safecpp_zlib
+        PRIVATE -fno-exceptions -fno-rtti -fno-unwind-tables
+                -fno-asynchronous-unwind-tables -Wall -Wextra -Wpedantic)
+    if(NOT ZLIB_SANITIZE)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_link_options(test_safecpp_zlib PRIVATE -nostdlib++)
+        elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set_target_properties(test_safecpp_zlib PROPERTIES LINKER_LANGUAGE C)
+        endif()
+    endif()
+    add_test(NAME zlib_safecpp_solo COMMAND test_safecpp_zlib)
+endif()
